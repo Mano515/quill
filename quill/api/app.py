@@ -8,6 +8,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from quill.api.auth import API_KEY, require_key
+from quill.api.errors import MaxUploadSizeMiddleware, PdfErrorMiddleware
 from quill.api.routes import annotations, basic, convert, edit, extraction, forms, ocr, security, sign
 
 app = FastAPI(
@@ -18,6 +19,8 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 
+app.add_middleware(PdfErrorMiddleware)
+app.add_middleware(MaxUploadSizeMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
