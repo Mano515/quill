@@ -1,11 +1,15 @@
 """Quill FastAPI application."""
 
+import os
 import pathlib
 
-from fastapi import Depends, FastAPI, File, Form, UploadFile
+import fitz
+import pypdf.errors
+from fastapi import Depends, FastAPI, File, Form, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pdfplumber.utils.exceptions import PdfminerException
 
 from quill.api.auth import API_KEY, require_key
 from quill.api.routes import annotations, basic, convert, edit, extraction, forms, ocr, security, sign
@@ -24,6 +28,55 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Uploads above this size are rejected before any PDF library ever touches them.
+MAX_UPLOAD_MB = int(os.environ.get("QUILL_MAX_UPLOAD_MB", "50"))
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+
+_PDF_UNREADABLE = "The uploaded file is not a valid or readable PDF."
+_PDF_PASSWORD_PROTECTED = "The PDF is password-protected — decrypt it first (see /security/decrypt)."
+
+
+@app.middleware("http")
+async def _limit_upload_size(request: Request, call_next):
+    content_length = request.headers.get("content-length")
+    if content_length is not None and int(content_length) > MAX_UPLOAD_BYTES:
+        return JSONResponse(
+            {"detail": f"Uploaded content exceeds the {MAX_UPLOAD_MB} MB limit."},
+            status_code=413,
+        )
+    return await call_next(request)
+
+
+@app.exception_handler(pypdf.errors.FileNotDecryptedError)
+async def _pypdf_password_protected(request: Request, exc: Exception) -> JSONResponse:
+    return JSONResponse({"detail": _PDF_PASSWORD_PROTECTED}, status_code=422)
+
+
+@app.exception_handler(pypdf.errors.PdfReadError)
+async def _pypdf_unreadable(request: Request, exc: Exception) -> JSONResponse:
+    return JSONResponse({"detail": _PDF_UNREADABLE}, status_code=422)
+
+
+@app.exception_handler(fitz.FileDataError)
+async def _fitz_unreadable(request: Request, exc: Exception) -> JSONResponse:
+    return JSONResponse({"detail": _PDF_UNREADABLE}, status_code=422)
+
+
+@app.exception_handler(PdfminerException)
+async def _pdfplumber_unreadable(request: Request, exc: Exception) -> JSONResponse:
+    return JSONResponse({"detail": _PDF_UNREADABLE}, status_code=422)
+
+
+@app.exception_handler(ValueError)
+async def _fitz_encrypted(request: Request, exc: ValueError) -> JSONResponse:
+    # PyMuPDF raises a bare ValueError when a page's content stream can't be
+    # decoded because the document is encrypted — anything else propagates
+    # unchanged so it still surfaces as a 500 like before.
+    if str(exc) == "document closed or encrypted":
+        return JSONResponse({"detail": _PDF_PASSWORD_PROTECTED}, status_code=422)
+    raise exc
+
 
 _auth = Depends(require_key)
 
@@ -45,7 +98,6 @@ async def health():
 
 @app.post("/edit/text-spans", dependencies=[_auth])
 async def text_spans(file: UploadFile = File(...), page: int = Form(1)):
-    import fitz
     data = await file.read()
     doc = fitz.open(stream=data, filetype="pdf")
     try:

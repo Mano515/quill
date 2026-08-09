@@ -802,3 +802,117 @@ def test_edit_replace_text_no_auth(client, log_step):
     )
     log_step("Vérification statut 401")
     assert r.status_code == 401
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Fiabilité des erreurs — PDF illisible, protégé, ou trop volumineux
+# ══════════════════════════════════════════════════════════════════════════════
+
+def test_corrupt_pdf_pypdf_route(client, auth, log_step):
+    """Un fichier illisible envoyé à une route basée sur pypdf → 422 explicite."""
+    log_step("Envoi de données non-PDF à /basic/info")
+    r = client.post(
+        "/basic/info",
+        headers=auth,
+        files={"file": ("bad.pdf", b"not a pdf at all", "application/pdf")},
+    )
+    log_step("Vérification HTTP 422 + message explicite")
+    assert r.status_code == 422, r.text
+    assert "pdf" in r.json()["detail"].lower()
+
+
+def test_corrupt_pdf_fitz_route(client, auth, log_step):
+    """Un fichier illisible envoyé à une route basée sur PyMuPDF → 422 explicite."""
+    log_step("Envoi de données non-PDF à /annotations/watermark")
+    r = client.post(
+        "/annotations/watermark",
+        headers=auth,
+        files={"file": ("bad.pdf", b"not a pdf at all", "application/pdf")},
+        data={"text": "TEST"},
+    )
+    log_step("Vérification HTTP 422 + message explicite")
+    assert r.status_code == 422, r.text
+    assert "pdf" in r.json()["detail"].lower()
+
+
+def test_password_protected_pdf_pypdf_route(client, auth, pdf_bytes, log_step):
+    """Un PDF protégé par mot de passe envoyé sans mot de passe → 422 explicite."""
+    log_step("Chiffrement préalable du PDF")
+    enc = client.post(
+        "/security/encrypt",
+        headers=auth,
+        files={"file": ("s.pdf", pdf_bytes, "application/pdf")},
+        data={"password": "secret"},
+    )
+    assert enc.status_code == 200
+
+    log_step("Appel /basic/info sur le PDF chiffré, sans mot de passe")
+    r = client.post(
+        "/basic/info",
+        headers=auth,
+        files={"file": ("enc.pdf", enc.content, "application/pdf")},
+    )
+    log_step("Vérification HTTP 422 + message évoquant le mot de passe")
+    assert r.status_code == 422, r.text
+    assert "password" in r.json()["detail"].lower()
+
+
+def test_password_protected_pdf_fitz_route(client, auth, pdf_bytes, log_step):
+    """Même vérification sur une route basée sur PyMuPDF."""
+    enc = client.post(
+        "/security/encrypt",
+        headers=auth,
+        files={"file": ("s.pdf", pdf_bytes, "application/pdf")},
+        data={"password": "secret"},
+    )
+    assert enc.status_code == 200
+
+    log_step("Appel /annotations/watermark sur le PDF chiffré, sans mot de passe")
+    r = client.post(
+        "/annotations/watermark",
+        headers=auth,
+        files={"file": ("enc.pdf", enc.content, "application/pdf")},
+        data={"text": "TEST"},
+    )
+    log_step("Vérification HTTP 422 + message évoquant le mot de passe")
+    assert r.status_code == 422, r.text
+    assert "password" in r.json()["detail"].lower()
+
+
+def test_security_info_still_reads_encrypted_pdf(client, auth, pdf_bytes, log_step):
+    """/security/info doit continuer à fonctionner sur un PDF chiffré (pas de faux positif)."""
+    enc = client.post(
+        "/security/encrypt",
+        headers=auth,
+        files={"file": ("s.pdf", pdf_bytes, "application/pdf")},
+        data={"password": "secret"},
+    )
+    assert enc.status_code == 200
+
+    log_step("Appel /security/info sur le PDF chiffré, sans mot de passe")
+    r = client.post(
+        "/security/info",
+        headers=auth,
+        files={"file": ("enc.pdf", enc.content, "application/pdf")},
+    )
+    log_step("Vérification HTTP 200 (route dédiée au chiffrement, pas rejetée)")
+    assert r.status_code == 200, r.text
+    assert r.json()["encrypted"] is True
+
+
+def test_upload_exceeds_size_limit(client, auth, pdf_bytes, monkeypatch, log_step):
+    """Un envoi dépassant la taille maximale autorisée → 413 explicite."""
+    import quill.api.app as app_module
+
+    log_step("Abaissement temporaire de la limite d'upload pour le test")
+    monkeypatch.setattr(app_module, "MAX_UPLOAD_BYTES", 10)
+
+    log_step("Envoi d'un PDF dépassant la limite abaissée")
+    r = client.post(
+        "/basic/info",
+        headers=auth,
+        files={"file": ("s.pdf", pdf_bytes, "application/pdf")},
+    )
+    log_step("Vérification HTTP 413 + message explicite")
+    assert r.status_code == 413, r.text
+    assert "limit" in r.json()["detail"].lower()
