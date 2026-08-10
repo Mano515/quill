@@ -51,6 +51,21 @@ cat .quill_api_key
 
 ---
 
+## Variables d'environnement
+
+| Variable | Description | Défaut |
+|---|---|---|
+| `QUILL_API_KEY` | Clé API à utiliser. Si absente, la clé sauvegardée dans `.quill_api_key` est réutilisée, ou une nouvelle est générée et écrite dans ce fichier. | *(auto-générée)* |
+| `QUILL_MAX_UPLOAD_MB` | Taille maximale acceptée pour un fichier envoyé à l'API, en Mo. | `50` |
+
+```bash
+QUILL_API_KEY="ma-cle-secrete" QUILL_MAX_UPLOAD_MB=100 quill-server
+```
+
+> Le fichier `.quill_api_key` est ignoré par Git (voir `.gitignore`) : ne le committez pas et ne partagez pas son contenu.
+
+---
+
 ## Fonctionnalités
 
 ### 📄 Basique
